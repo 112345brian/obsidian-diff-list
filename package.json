@@ -1,6 +1,6 @@
 {
   "name": "obsidian-diff-list",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Prevents automatic list renumbering and adds 'a. a. a.' lettered list support.",
   "main": "main.js",
   "scripts": {

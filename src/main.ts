@@ -1,5 +1,5 @@
-import { App, Plugin, PluginSettingTab, Setting, editorInfoField } from 'obsidian';
-import type { MarkdownPostProcessorContext } from 'obsidian';
+import { App, Plugin, PluginSettingTab, editorInfoField } from 'obsidian';
+import type { MarkdownPostProcessorContext, SettingDefinitionItem } from 'obsidian';
 import { EditorState, Prec, RangeSetBuilder, Transaction } from '@codemirror/state';
 import type { Extension, Line, TransactionSpec } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
@@ -308,42 +308,37 @@ class DiffListSettingTab extends PluginSettingTab {
     super(app, plugin);
   }
 
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
+  override getControlValue(key: string): unknown {
+    const s = this.plugin.settings;
+    if (key === 'excludedFolders') return s.excludedFolders.join('\n');
+    return (s as unknown as Record<string, unknown>)[key];
+  }
 
-    new Setting(containerEl)
-      .setName('Frontmatter key')
-      .setDesc(
-        'Set this key to false in a note\'s front matter to disable Diff List for that note. ' +
-        'Example: diff-list: false',
-      )
-      .addText(text =>
-        text
-          .setPlaceholder('diff-list')
-          .setValue(this.plugin.settings.frontmatterKey)
-          .onChange(async val => {
-            this.plugin.settings.frontmatterKey = val.trim() || 'diff-list';
-            await this.plugin.saveSettings();
-          }),
-      );
+  override async setControlValue(key: string, value: unknown): Promise<void> {
+    const s = this.plugin.settings;
+    if (key === 'excludedFolders') {
+      s.excludedFolders = String(value).split('\n').map(v => v.trim()).filter(Boolean);
+    } else if (key === 'frontmatterKey') {
+      s.frontmatterKey = String(value).trim() || 'diff-list';
+    } else {
+      (s as unknown as Record<string, unknown>)[key] = value;
+    }
+    await this.plugin.saveSettings();
+  }
 
-    new Setting(containerEl)
-      .setName('Excluded folders')
-      .setDesc('One vault-relative folder path per line. Notes inside these folders are skipped.')
-      .addTextArea(text => {
-        text
-          .setPlaceholder('folder/subfolder')
-          .setValue(this.plugin.settings.excludedFolders.join('\n'))
-          .onChange(async val => {
-            this.plugin.settings.excludedFolders = val
-              .split('\n')
-              .map(s => s.trim())
-              .filter(Boolean);
-            await this.plugin.saveSettings();
-          });
-        text.inputEl.rows = 6;
-      });
+  override getSettingDefinitions(): SettingDefinitionItem[] {
+    return [
+      {
+        name: 'Frontmatter key',
+        desc: "Set this key to false in a note's front matter to disable Diff List for that note. Example: diff-list: false",
+        control: { type: 'text', key: 'frontmatterKey', placeholder: 'diff-list' },
+      },
+      {
+        name: 'Excluded folders',
+        desc: 'One vault-relative folder path per line. Notes inside these folders are skipped.',
+        control: { type: 'textarea', key: 'excludedFolders', placeholder: 'folder/subfolder' },
+      },
+    ];
   }
 }
 
