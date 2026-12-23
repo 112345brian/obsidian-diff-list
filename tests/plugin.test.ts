@@ -220,3 +220,48 @@ describe('tab-indented fences in list items', () => {
     expect((await shown(doc)).slice(4, 6)).toEqual(['1. a', '2. b']);
   });
 });
+
+// Transaction shapes copied from Obsidian 1.16.2's editor commands.
+describe("Obsidian's own editing commands on a 1. 1. 1. list", () => {
+  type Change = { from: number; to?: number; insert?: string };
+  async function run(doc: string, changes: Change[], userEvent: string) {
+    const plugin = await load();
+    const state = EditorState.create({
+      doc,
+      extensions: [editorInfoField, editorLivePreviewField, smartLists, ...plugin.extensions],
+    });
+    return state.update({ changes, userEvent }).state.doc.toString();
+  }
+  /** Enter replaces the character before the cursor with it plus the new line. */
+  const enter = (doc: string, cursor: number, marker: string, trailing = 0) => run(doc, [
+    { from: cursor - 1, to: cursor, insert: doc.charAt(cursor - 1) + '\n' + marker },
+    ...(trailing ? [{ from: cursor, to: cursor + trailing }] : []),
+  ], 'input.type');
+
+  it('Enter at the end of an item', async () => {
+    expect(await enter('1. a\n1. b', 4, '2. ')).toBe('1. a\n1. \n1. b');
+    expect(await enter('1. a\n1. b', 9, '2. ')).toBe('1. a\n1. b\n1. ');
+    expect(await enter('1. a', 4, '2. ')).toBe('1. a\n1. ');
+    expect(await enter('1. 5\n1. b', 4, '2. ')).toBe('1. 5\n1. \n1. b');
+  });
+  it('Enter in the middle of an item, with spaces after the cursor', async () => {
+    expect(await enter('1. a  c\n1. b', 4, '2. ', 2)).toBe('1. a\n1. c\n1. b');
+  });
+  it('Enter on a task item and on a nested item', async () => {
+    expect(await enter('1. [ ] a\n1. b', 8, '2. [ ] ')).toBe('1. [ ] a\n1. [ ] \n1. b');
+    expect(await enter('- x\n\t1. a\n\t1. b', 9, '\t2. ')).toBe('- x\n\t1. a\n\t1. \n\t1. b');
+  });
+  it('Enter on a folded item inserts the line before the next one', async () => {
+    expect(await run('1. a\n\t- sub\n1. b', [{ from: 12, insert: '2. \n' }], 'input.type'))
+      .toBe('1. a\n\t- sub\n1. \n1. b');
+  });
+  it('Tab, Shift-Tab and Backspace', async () => {
+    const doc = '1. a\n1. b\n1. c';
+    expect(await run(doc, [{ from: 5, insert: '\t' }], 'input.indent')).toBe('1. a\n\t1. b\n1. c');
+    expect(await run('1. a\n\t1. b\n1. c', [{ from: 5, to: 6 }], 'delete.dedent')).toBe(doc);
+    expect(await run(doc, [{ from: 8, to: 9 }], 'delete.backward')).toBe('1. a\n1. \n1. c');
+  });
+  it('counts a deleted digit as typing', async () => {
+    expect(await run('10. a\n10. b', [{ from: 1, to: 2 }], 'delete.backward')).toBe('1. a\n2. b');
+  });
+});

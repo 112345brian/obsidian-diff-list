@@ -77,26 +77,37 @@ const recordOwnChanges = Prec.lowest(EditorState.transactionFilter.of(
   tr => tr.docChanged ? [tr, { annotations: ownChanges.of(tr.changes) }] : tr,
 ));
 
-// What Enter inserts to continue a list; its number is Obsidian's, not the user's.
-const CONTINUATION_RE = /^\n[ \t>]*(?:\d+\. (?:\[.\] )?)?$/;
+// What Enter adds to continue a list; its number is Obsidian's, not the user's.
+// The second form is Enter on a folded item, which inserts before the next line.
+const CONTINUATION_RE = /^(?:\n[ \t>]*(?:\d+\. (?:\[.\] )?)?|[ \t>]*\d+\. (?:\[.\] )?\n)$/;
 
 /** Numbers written by the user's own change, by 0-based line. */
 function typedNumbers(tr: Transaction): Map<number, string> {
   const typed = new Map<number, string>();
   const changes = tr.annotation(ownChanges);
   if (!changes) return typed;
-  const doc = changes.apply(tr.startState.doc);
-  changes.iterChanges((_fromA, _toA, fromB, toB, inserted) => {
-    const text = inserted.toString();
+  const old = tr.startState.doc;
+  const doc = changes.apply(old);
+  changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    const removed = old.sliceString(fromA, toA);
+    const added = inserted.toString();
+    // Obsidian's Enter replaces the character before the cursor with that
+    // character plus the new line, so look only past what the change kept.
+    let kept = 0;
+    while (kept < removed.length && removed[kept] === added[kept]) kept++;
+    const start = fromB + kept;
+    const text = added.slice(kept);
     if (CONTINUATION_RE.test(text) && !tr.isUserEvent('input.paste')) return;
-    for (let n = doc.lineAt(fromB).number; n <= doc.lineAt(toB).number; n++) {
+    const digits = /\d/.test(text + removed.slice(kept));
+    for (let n = doc.lineAt(start).number; n <= doc.lineAt(toB).number; n++) {
       const line = doc.line(n);
       const m = /^(\s*)(\d+)\. /.exec(line.text);
       if (!m) continue;
       const from = line.from + m[1].length;
       const to = from + m[2].length;
-      // An indent typed just before the number does not count; a digit beside it does.
-      if ((fromB < to && toB > from) || (/\d/.test(text) && fromB <= to && toB >= from)) {
+      // An indent typed just before the number does not count; a digit added or
+      // deleted beside it does.
+      if ((start < to && toB > from) || (digits && start <= to && toB >= from)) {
         typed.set(n - 1, m[2]);
       }
     }
