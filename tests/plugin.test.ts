@@ -265,3 +265,21 @@ describe("Obsidian's own editing commands on a 1. 1. 1. list", () => {
     expect(await run('10. a\n10. b', [{ from: 1, to: 2 }], 'delete.backward')).toBe('1. a\n2. b');
   });
 });
+
+describe('a new item typed above a 1. 1. 1. list', () => {
+  async function type(doc: string, from: number, insert: string) {
+    const plugin = await load();
+    const state = EditorState.create({
+      doc,
+      extensions: [editorInfoField, editorLivePreviewField, smartLists, ...plugin.extensions],
+    });
+    return state.update({ changes: { from, insert }, userEvent: 'input.type' }).state.doc.toString();
+  }
+
+  it('keeps the number when the space makes the line an item', async () => {
+    expect(await type('5.\n1. a\n1. b', 2, ' ')).toBe('5. \n6. a\n7. b');
+  });
+  it('stays lazy when the new item is also 1.', async () => {
+    expect(await type('1.\n1. a\n1. b', 2, ' ')).toBe('1. \n1. a\n1. b');
+  });
+});

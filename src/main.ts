@@ -105,9 +105,14 @@ function typedNumbers(tr: Transaction): Map<number, string> {
       if (!m) continue;
       const from = line.from + m[1].length;
       const to = from + m[2].length;
+      // Typing the "." or space of "5. " is what makes it an item, so there the
+      // change need not reach the digits. Lines new in this change are not read.
+      const madeItem = !removed.includes('\n') && n === doc.lineAt(start).number
+        && !/^\s*\d+\. /.test(old.lineAt(fromA).text)
+        && start <= line.from + m[0].length && toB >= from;
       // An indent typed just before the number does not count; a digit added or
       // deleted beside it does.
-      if ((start < to && toB > from) || (digits && start <= to && toB >= from)) {
+      if (madeItem || (start < to && toB > from) || (digits && start <= to && toB >= from)) {
         typed.set(n - 1, m[2]);
       }
     }
