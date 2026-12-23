@@ -1,11 +1,11 @@
-import { App, MarkdownView, Plugin, PluginSettingTab, editorInfoField, editorLivePreviewField } from 'obsidian';
+import { App, MarkdownView, Notice, Plugin, PluginSettingTab, editorInfoField, editorLivePreviewField } from 'obsidian';
 import type { MarkdownPostProcessorContext, SettingDefinitionItem } from 'obsidian';
 import { EditorState, Prec, RangeSetBuilder, StateEffect, Transaction } from '@codemirror/state';
 import type { Extension, Line, TransactionSpec } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { DecorationSet, PluginValue, ViewUpdate } from '@codemirror/view';
 
-import { isRenumbering, listItems, verbatimLines } from './lists.js';
+import { isRenumbering, lazyListFixes, listItems, verbatimLines } from './lists.js';
 import type { Replacement } from './lists.js';
 import { renderAlphaList } from './reading.js';
 import { indexToAlpha, sliceSectionLines } from './utils.js';
@@ -59,10 +59,42 @@ function cursorInRange(cursors: number[], from: number, to: number): boolean {
 // ─── Feature 1: Block Obsidian's automatic ordered-list renumbering ───────────
 //
 // Obsidian's list plugin rewrites "1. 1. 1." to "1. 2. 3." via a programmatic
-// CM6 transaction. Cancel transactions that look like that (see isRenumbering).
+// CM6 transaction. A transaction of its own is cancelled (see isRenumbering).
+// Obsidian's "Smart indent lists" instead appends the renumbering to the user's
+// own edit, so there the numbers are put back. That only works if this filter
+// runs after Obsidian's, hence Prec.highest.
+
+// CM6 only exposes the first userEvent of a merged transaction.
+function hasRenumbering(tr: Transaction): boolean {
+  const { annotations } = tr as unknown as { annotations?: Array<{ type: unknown; value: unknown }> };
+  return annotations?.some(a => a.type === Transaction.userEvent && a.value === 'input.renumber') ?? false;
+}
+
+function restoreLazyNumbers(tr: Transaction): Transaction | readonly TransactionSpec[] {
+  if (['undo', 'redo', 'set', 'sync'].some(e => tr.isUserEvent(e))) return tr;
+  let newLine = false;
+  tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+    if (inserted.lines > 1) newLine = true;
+  });
+  // A new line without renumbering is Enter continuing the list; pastes are left alone.
+  if (!hasRenumbering(tr) && (!newLine || tr.isUserEvent('input.paste'))) return tr;
+
+  const back = tr.changes.invertedDesc;
+  const fixes = lazyListFixes(
+    tr.startState.doc.toString().split('\n'),
+    tr.newDoc.toString().split('\n'),
+    line => tr.startState.doc.lineAt(back.mapPos(tr.newDoc.line(line + 1).from, -1)).number - 1,
+  );
+  if (fixes.length === 0) return tr;
+  const changes = fixes.map(f => {
+    const start = tr.newDoc.line(f.line + 1).from;
+    return { from: start + f.from, to: start + f.to, insert: f.insert };
+  });
+  return [tr, { changes, sequential: true }];
+}
 
 function makePreventListRenumbering(plugin: DiffListPlugin): Extension {
-  return EditorState.transactionFilter.of(
+  return Prec.highest(EditorState.transactionFilter.of(
     (tr): TransactionSpec | readonly TransactionSpec[] => {
       if (!tr.docChanged) return tr;
 
@@ -79,9 +111,9 @@ function makePreventListRenumbering(plugin: DiffListPlugin): Extension {
         });
       });
 
-      return isRenumbering(changes, tr.annotation(Transaction.userEvent)) ? [] : tr;
+      return isRenumbering(changes, tr.annotation(Transaction.userEvent)) ? [] : restoreLazyNumbers(tr);
     },
-  );
+  ));
 }
 
 // ─── Feature 1b & 2a: ViewPlugin factory for group-numbered lists ─────────────
@@ -258,6 +290,7 @@ class DiffListSettingTab extends PluginSettingTab {
 
 export default class DiffListPlugin extends Plugin {
   settings: DiffListSettings = { ...DEFAULT_SETTINGS };
+  private unreadable = false;
 
   override async onload(): Promise<void> {
     await this.loadSettings();
@@ -290,8 +323,17 @@ export default class DiffListPlugin extends Plugin {
   }
 
   async onExternalSettingsChange(): Promise<void> {
-    await this.loadSettings();
+    // A half-synced file reads as nothing; keep what is live rather than save defaults over it.
+    const data = await this.readData();
+    if (!data) return;
+    this.unreadable = false;
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
     this.refreshViews();
+  }
+
+  private async readData(): Promise<Partial<DiffListSettings> | undefined> {
+    const data: unknown = await this.loadData().catch(() => undefined);
+    return typeof data === 'object' && data !== null ? data : undefined;
   }
 
   /** Rebuilds decorations and Reading view; limited to notes at `path` if given. */
@@ -307,10 +349,17 @@ export default class DiffListPlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData() as Partial<DiffListSettings>);
+    const data = await this.readData();
+    // Nothing read is normal on a first run, but not when the file is there.
+    this.unreadable = !data && (await this.app.vault.adapter.exists(`${this.manifest.dir}/data.json`));
+    if (this.unreadable) {
+      new Notice("Diff List couldn't read its settings file, so it is not saving changes. Reload the plugin once the file has synced.");
+    }
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
   }
 
   async saveSettings(): Promise<void> {
+    if (this.unreadable) return;
     await this.saveData(this.settings);
   }
 }

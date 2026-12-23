@@ -4,12 +4,15 @@ import { describe, expect, it } from 'vitest';
 import { editorInfoField, editorLivePreviewField } from './obsidian-mock';
 import DiffListPlugin from '../src/main';
 
-async function load() {
+async function load(loadData?: () => Promise<unknown>, exists = false) {
   const app = {
-    vault: { getFileByPath: () => null },
+    vault: { getFileByPath: () => null, adapter: { exists: async () => exists } },
+    workspace: { iterateAllLeaves: () => {} },
     metadataCache: { getFileCache: () => null, on: () => ({}) },
   };
   const plugin = new (DiffListPlugin as any)(app);
+  plugin.manifest = { dir: 'plugins/x' };
+  if (loadData) plugin.loadData = loadData;
   await plugin.onload();
   return plugin;
 }
@@ -99,5 +102,79 @@ describe('reading view alpha lists', () => {
   });
   it('leaves a mixed paragraph and a missing section untouched', async () => {
     expect(await render('<p>a. one<br>\nprose</p>', 'a. one\nprose')).toBe('<p>a. one<br>\nprose</p>');
+  });
+});
+
+// Obsidian 1.16's "Smart indent lists" filter, reduced to its renumbering: it
+// runs before plugin filters and appends its changes to the user's transaction.
+const smartLists = EditorState.transactionFilter.of(tr => {
+  if (!tr.docChanged || tr.isUserEvent('set') || tr.isUserEvent('input.renumber')) return tr;
+  const changes: { from: number; to: number; insert: string }[] = [];
+  let previous: number | null = null;
+  for (let n = 1; n <= tr.newDoc.lines; n++) {
+    const line = tr.newDoc.line(n);
+    const m = /^(\s*)(\d+)\. /.exec(line.text);
+    if (!m) { previous = null; continue; }
+    const next: number = previous === null ? Number(m[2]) : previous + 1;
+    if (String(next) !== m[2]) {
+      changes.push({ from: line.from + m[1]!.length, to: line.from + m[1]!.length + m[2]!.length, insert: String(next) });
+    }
+    previous = next;
+  }
+  return changes.length ? [tr, { changes, sequential: true, userEvent: 'input.renumber' }] : tr;
+});
+
+describe('merged Smart lists renumbering', () => {
+  async function edit(doc: string, from: number, insert: string, userEvent = 'input.type') {
+    const plugin = await load();
+    const state = EditorState.create({
+      doc,
+      extensions: [editorInfoField, editorLivePreviewField, smartLists, ...plugin.extensions],
+    });
+    return state.update({ changes: { from, insert }, userEvent }).state.doc.toString();
+  }
+  it('keeps a 1. 1. 1. list while typing in an item', async () => {
+    expect(await edit('1. a\n1. b\n1. c', 4, 'x')).toBe('1. ax\n1. b\n1. c');
+  });
+  it('keeps it when Enter continues the list', async () => {
+    expect(await edit('1. a\n1. b', 4, '\n2. ')).toBe('1. a\n1. \n1. b');
+    expect(await edit('1. a\n1. b', 9, '\n2. ')).toBe('1. a\n1. b\n1. ');
+    expect(await edit('1. a', 4, '\n2. ')).toBe('1. a\n1. ');
+  });
+  it('leaves an ascending list to Obsidian', async () => {
+    expect(await edit('1. a\n2. b', 4, '\n2. ')).toBe('1. a\n2. \n3. b');
+  });
+  it('does not touch a number typed on an existing line', async () => {
+    expect(await edit('1. a\n\ntext', 6, '7. ')).toBe('1. a\n\n7. text');
+  });
+});
+
+describe('fences opened on a list line', () => {
+  it('ends the block at its closer and numbers what follows', async () => {
+    const doc = '1. ```bash\n   1. in\n   1. in\n   ```\n1. b\n\ntext\n\n1. c\n1. d\n';
+    expect(await shown(doc)).toEqual(
+      ['1. ```bash', '   1. in', '   1. in', '   ```', '2. b', '', 'text', '', '1. c', '2. d', '']);
+  });
+  it('ends an unclosed one with its list item', async () => {
+    expect((await shown('- ```\n  x\n\n1. a\n1. b\n')).slice(3, 5)).toEqual(['1. a', '2. b']);
+  });
+});
+
+describe('half-synced settings', () => {
+  it('keeps live settings on an unreadable reload', async () => {
+    const plugin = await load();
+    plugin.settings.excludedFolders = ['keep'];
+    plugin.loadData = async () => { throw new SyntaxError('half'); };
+    await plugin.onExternalSettingsChange();
+    plugin.loadData = async () => null;
+    await plugin.onExternalSettingsChange();
+    expect(plugin.settings.excludedFolders).toEqual(['keep']);
+  });
+  it('never saves over a data.json it could not read at startup', async () => {
+    const plugin = await load(async () => { throw new SyntaxError('half'); }, true);
+    let saved = false;
+    plugin.saveData = async () => { saved = true; };
+    await plugin.saveSettings();
+    expect(saved).toBe(false);
   });
 });

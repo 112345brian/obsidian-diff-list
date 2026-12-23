@@ -7,11 +7,15 @@ export const editorInfoField = StateField.define<{ file?: { path: string } }>({
 export const editorLivePreviewField = StateField.define<boolean>({ create: () => true, update: v => v });
 
 export class MarkdownView {}
+export class Notice {
+  constructor(public message: string) {}
+}
 export class PluginSettingTab {
   constructor(public app: unknown, public plugin: unknown) {}
 }
 export class Plugin {
   extensions: any[] = [];
+  manifest: any;
   processors: any[] = [];
   constructor(public app: any) {}
   async loadData(): Promise<unknown> { return null; }

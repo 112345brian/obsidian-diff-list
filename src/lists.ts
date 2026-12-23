@@ -1,8 +1,12 @@
 // Pure list logic: no Obsidian or CodeMirror imports, so it can be tested directly.
 
-const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+// Captures an optional list marker before the fence ("1. ```bash").
+const FENCE_RE = /^\s*((?:[-*+]|\d+[.)]|[a-z]\.)\s+(?:\[.\]\s+)?)?(`{3,}|~{3,})(.*)$/;
 
-/** 0-based indexes of lines inside YAML frontmatter or a fenced code block. */
+/**
+ * 0-based indexes of lines inside YAML frontmatter or a fenced code block. A
+ * fence opened on a list line leaves that line out: it is still a list item.
+ */
 export function verbatimLines(lines: readonly string[]): Set<number> {
   const found = new Set<number>();
   let start = 0;
@@ -14,15 +18,20 @@ export function verbatimLines(lines: readonly string[]): Set<number> {
     }
   }
 
-  let fence: string | null = null;
+  // `column` is where a list item's content starts; a shallower line ends the item.
+  let fence: { marker: string; column: number } | null = null;
   for (let i = start; i < lines.length; i++) {
-    const m = FENCE_RE.exec(lines[i] ?? '');
+    const text = lines[i] ?? '';
+    const m = FENCE_RE.exec(text);
+    if (fence && text.trim() !== '' && text.length - text.trimStart().length < fence.column) {
+      fence = null;
+    }
     if (fence) {
       found.add(i);
-      if (m && (m[1] ?? '').startsWith(fence) && (m[2] ?? '').trim() === '') fence = null;
-    } else if (m && !((m[1] ?? '').startsWith('`') && (m[2] ?? '').includes('`'))) {
-      found.add(i);
-      fence = m[1] ?? null;
+      if (m && !m[1] && m[2].startsWith(fence.marker) && m[3].trim() === '') fence = null;
+    } else if (m && !(m[2].startsWith('`') && m[3].includes('`'))) {
+      if (!m[1]) found.add(i);
+      fence = { marker: m[2], column: m[1] ? text.indexOf(m[2]) : 0 };
     }
   }
   return found;
@@ -98,4 +107,47 @@ export function isRenumbering(changes: readonly Replacement[], userEvent: string
     sources.add(old[1]);
   }
   return sources.size === 1 && (changes.length > 1 || sources.has('1'));
+}
+
+/** Groups items into their lists. */
+function lists(items: readonly ListItem[]): ListItem[][] {
+  const groups = new Map<RegExpExecArray, ListItem[]>();
+  for (const item of items) groups.set(item.first, [...(groups.get(item.first) ?? []), item]);
+  return [...groups.values()];
+}
+
+const NUMBERED_RE = /^(\s*)(\d+)\. /;
+
+/**
+ * Finds numbers to put back after an edit to a "1. 1. 1." list: every item of a
+ * list whose items came from such a list should still carry its number.
+ * `oldLineOf` maps a 0-based new line to the old line it came from.
+ */
+export function lazyListFixes(
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  oldLineOf: (newLine: number) => number,
+): Array<{ line: number; from: number; to: number; insert: string }> {
+  // Old item line -> the list's repeated number, or null for any other list.
+  const before = new Map<number, string | null>();
+  for (const list of lists(listItems(oldLines, NUMBERED_RE))) {
+    const number = list[0].match[2];
+    const lazy = list.every(i => i.match[2] === number) && (list.length > 1 || number === '1');
+    for (const item of list) before.set(item.line, lazy ? number : null);
+  }
+
+  const fixes: Array<{ line: number; from: number; to: number; insert: string }> = [];
+  for (const list of lists(listItems(newLines, NUMBERED_RE))) {
+    const sources = new Set(
+      list.map(i => before.get(oldLineOf(i.line))).filter(v => v !== undefined),
+    );
+    const [number] = sources;
+    if (sources.size !== 1 || !number) continue;
+    for (const { line, match } of list) {
+      if (match[2] === number) continue;
+      const from = match[1].length;
+      fixes.push({ line, from, to: from + match[2].length, insert: number });
+    }
+  }
+  return fixes;
 }
