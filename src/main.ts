@@ -1,11 +1,17 @@
-import { App, Plugin, PluginSettingTab, editorInfoField } from 'obsidian';
+import { App, MarkdownView, Plugin, PluginSettingTab, editorInfoField, editorLivePreviewField } from 'obsidian';
 import type { MarkdownPostProcessorContext, SettingDefinitionItem } from 'obsidian';
-import { EditorState, Prec, RangeSetBuilder, Transaction } from '@codemirror/state';
+import { EditorState, Prec, RangeSetBuilder, StateEffect, Transaction } from '@codemirror/state';
 import type { Extension, Line, TransactionSpec } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { DecorationSet, PluginValue, ViewUpdate } from '@codemirror/view';
 
+import { isRenumbering, listItems, verbatimLines } from './lists.js';
+import type { Replacement } from './lists.js';
+import { renderAlphaList } from './reading.js';
 import { indexToAlpha, sliceSectionLines } from './utils.js';
+
+/** Dispatched when settings or frontmatter change, so decorations rebuild. */
+const refreshDecorations = StateEffect.define<null>();
 
 // ─── Settings ─────────────────────────────────────────────────────────────────
 
@@ -27,7 +33,7 @@ function isFileExcluded(app: App, filePath: string | undefined, settings: DiffLi
   if (!file) return false;
   const fm = app.metadataCache.getFileCache(file)?.frontmatter;
   if (!fm) return false;
-  const val = fm[settings.frontmatterKey];
+  const val: unknown = fm[settings.frontmatterKey];
   return val === false || val === 'false';
 }
 
@@ -53,13 +59,7 @@ function cursorInRange(cursors: number[], from: number, to: number): boolean {
 // ─── Feature 1: Block Obsidian's automatic ordered-list renumbering ───────────
 //
 // Obsidian's list plugin rewrites "1. 1. 1." to "1. 2. 3." via a programmatic
-// CM6 transaction.  We intercept every unannotated transaction and cancel it
-// when (a) every change is a digit+dot → digit+dot replacement at a list-number
-// position (column 0 or after pure-whitespace indent), AND (b) all the source
-// numbers being replaced are identical — the signature of the "1. 1. 1." style.
-// Correctly-typed lists (where source numbers differ) pass through untouched.
-
-const NUMBER_DOT_RE = /^\d+\./;
+// CM6 transaction. Cancel transactions that look like that (see isRenumbering).
 
 function makePreventListRenumbering(plugin: DiffListPlugin): Extension {
   return EditorState.transactionFilter.of(
@@ -69,55 +69,17 @@ function makePreventListRenumbering(plugin: DiffListPlugin): Extension {
       const filePath = tr.startState.field(editorInfoField, false)?.file?.path;
       if (isFileExcluded(plugin.app, filePath, plugin.settings)) return tr;
 
-      // Pass through anything the user typed / deleted / moved.
-      const userEvent = tr.annotation(Transaction.userEvent);
-      if (
-        typeof userEvent === 'string' &&
-        (userEvent.startsWith('input') ||
-          userEvent.startsWith('delete') ||
-          userEvent.startsWith('move') ||
-          userEvent === 'select' ||
-          userEvent === 'undo' ||
-          userEvent === 'redo')
-      ) {
-        return tr;
-      }
-
-      let hasChanges = false;
-      let isOnlyRenumbering = true;
-      // All source numbers must be the same value — the "1. 1. 1." pattern.
-      // If they differ (e.g. "2. 3." in a correctly-typed list), let it through.
-      const sourceNums = new Set<string>();
-
+      const changes: Replacement[] = [];
       tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        hasChanges = true;
-        if (!isOnlyRenumbering) return;
-
-        // Allow indented list items: everything before fromA on the line must
-        // be whitespace only (column 0 or pure indent).
         const line = tr.startState.doc.lineAt(fromA);
-        const linePrefix = tr.startState.doc.sliceString(line.from, fromA);
-        if (/\S/.test(linePrefix)) {
-          isOnlyRenumbering = false;
-          return;
-        }
-
-        const oldText = tr.startState.doc.sliceString(fromA, toA);
-        const newText = inserted.toString();
-
-        if (!NUMBER_DOT_RE.test(oldText) || !NUMBER_DOT_RE.test(newText)) {
-          isOnlyRenumbering = false;
-          return;
-        }
-
-        const numMatch = /^(\d+)\./.exec(oldText);
-        if (numMatch) sourceNums.add(numMatch[1]);
+        changes.push({
+          linePrefix: tr.startState.doc.sliceString(line.from, fromA),
+          oldText: tr.startState.doc.sliceString(fromA, toA),
+          newText: inserted.toString(),
+        });
       });
 
-      // Cancel only when all replaced numbers are identical (the same "1." repeated).
-      if (hasChanges && isOnlyRenumbering && sourceNums.size === 1) return [];
-
-      return tr;
+      return isRenumbering(changes, tr.annotation(Transaction.userEvent)) ? [] : tr;
     },
   );
 }
@@ -129,10 +91,10 @@ function makePreventListRenumbering(plugin: DiffListPlugin): Extension {
 
 interface ListGroupConfig {
   lineRegex: RegExp;
-  getIndent(m: RegExpMatchArray): string;
-  makeLabel(counter: number, groupFirstMatch: RegExpMatchArray): string;
-  makeReplaceSpan(line: Line, indent: string, m: RegExpMatchArray): { from: number; to: number };
-  needsDecoration(counter: number, groupFirstMatch: RegExpMatchArray, m: RegExpMatchArray): boolean;
+  getIndent(m: RegExpExecArray): string;
+  makeLabel(counter: number, groupFirstMatch: RegExpExecArray): string;
+  makeReplaceSpan(line: Line, indent: string, m: RegExpExecArray): { from: number; to: number };
+  needsDecoration(counter: number, groupFirstMatch: RegExpExecArray, m: RegExpExecArray): boolean;
   // When set, a line decoration with this class is added to every item in the group.
   lineClass?: string;
 }
@@ -142,9 +104,7 @@ class ListLabelWidget extends WidgetType {
     super();
   }
   override toDOM(): HTMLElement {
-    const span = document.createElement('span');
-    span.textContent = this.label;
-    return span;
+    return createSpan({ text: this.label });
   }
   override eq(other: ListLabelWidget): boolean {
     return this.label === other.label;
@@ -159,77 +119,33 @@ function buildGroupDecorations(
   config: ListGroupConfig,
   plugin: DiffListPlugin,
 ): DecorationSet {
+  // Source mode shows the source.
+  if (!view.state.field(editorLivePreviewField, false)) return Decoration.none;
   const filePath = view.state.field(editorInfoField, false)?.file?.path;
   if (isFileExcluded(plugin.app, filePath, plugin.settings)) return Decoration.none;
 
   const doc = view.state.doc;
-  const pending: Array<{ from: number; to: number; deco: Decoration }> = [];
-  const visitedGroupStarts = new Set<number>();
+  const lines = doc.toString().split('\n');
   const cursors = cursorPositions(view);
+  const builder = new RangeSetBuilder<Decoration>();
 
-  for (const { from, to } of view.visibleRanges) {
-    let pos = from;
-    while (pos <= to) {
-      const line = doc.lineAt(pos);
-      const m = config.lineRegex.exec(line.text);
+  for (const item of listItems(lines, config.lineRegex, verbatimLines(lines))) {
+    const line = doc.line(item.line + 1);
+    if (!view.visibleRanges.some(r => line.to >= r.from && line.from <= r.to)) continue;
 
-      if (m) {
-        const lineIndent = config.getIndent(m);
-
-        // Walk back to find the true group start (must share the same indent).
-        let groupStartLine = line.number;
-        while (groupStartLine > 1) {
-          const pm = config.lineRegex.exec(doc.line(groupStartLine - 1).text);
-          if (!pm || config.getIndent(pm) !== lineIndent) break;
-          groupStartLine--;
-        }
-
-        if (!visitedGroupStarts.has(groupStartLine)) {
-          visitedGroupStarts.add(groupStartLine);
-          const firstMatch = config.lineRegex.exec(doc.line(groupStartLine).text);
-          if (!firstMatch) { pos = line.to + 1; continue; }
-          const groupIndent = config.getIndent(firstMatch);
-
-          let counter = 0;
-          let lineNum = groupStartLine;
-          while (lineNum <= doc.lines) {
-            const gLine = doc.line(lineNum);
-            const gm = config.lineRegex.exec(gLine.text);
-            if (!gm || config.getIndent(gm) !== groupIndent) break;
-
-            // Line decoration (e.g. CSS list-item styling) applied to every group item.
-            if (config.lineClass) {
-              pending.push({
-                from: gLine.from,
-                to: gLine.from,
-                deco: Decoration.line({ class: config.lineClass }),
-              });
-            }
-
-            if (config.needsDecoration(counter, firstMatch, gm)) {
-              const span = config.makeReplaceSpan(gLine, groupIndent, gm);
-              if (cursorInRange(cursors, span.from, span.to)) { counter++; lineNum++; continue; }
-              pending.push({
-                from: span.from,
-                to: span.to,
-                deco: Decoration.replace({
-                  widget: new ListLabelWidget(config.makeLabel(counter, firstMatch)),
-                }),
-              });
-            }
-            counter++;
-            lineNum++;
-          }
-        }
-      }
-
-      pos = line.to + 1;
+    // Line decoration (e.g. CSS list-item styling) applied to every item.
+    if (config.lineClass) {
+      builder.add(line.from, line.from, Decoration.line({ class: config.lineClass }));
     }
+    if (!config.needsDecoration(item.counter, item.first, item.match)) continue;
+
+    const span = config.makeReplaceSpan(line, config.getIndent(item.match), item.match);
+    if (cursorInRange(cursors, span.from, span.to)) continue;
+    builder.add(span.from, span.to, Decoration.replace({
+      widget: new ListLabelWidget(config.makeLabel(item.counter, item.first)),
+    }));
   }
 
-  pending.sort((a, b) => a.from - b.from);
-  const builder = new RangeSetBuilder<Decoration>();
-  for (const { from, to, deco } of pending) builder.add(from, to, deco);
   return builder.finish();
 }
 
@@ -240,7 +156,10 @@ function makeListViewPlugin(config: ListGroupConfig, plugin: DiffListPlugin): Ex
       this.decorations = buildGroupDecorations(view, config, plugin);
     }
     update(u: ViewUpdate): void {
-      if (u.docChanged || u.viewportChanged || u.selectionSet)
+      const refresh =
+        u.transactions.some(tr => tr.effects.some(e => e.is(refreshDecorations))) ||
+        u.startState.field(editorLivePreviewField, false) !== u.state.field(editorLivePreviewField, false);
+      if (u.docChanged || u.viewportChanged || u.selectionSet || refresh)
         this.decorations = buildGroupDecorations(u.view, config, plugin);
     }
   }
@@ -290,15 +209,7 @@ function processAlphaLists(el: HTMLElement, ctx: MarkdownPostProcessorContext): 
   if (sectionLines.length === 0) return;
   if (!sectionLines.every(line => ALPHA_LIST_RE.test(line))) return;
 
-  const ol = document.createElement('ol');
-  ol.setAttribute('type', 'a');
-  for (const line of sectionLines) {
-    const li = document.createElement('li');
-    const m = ALPHA_LIST_RE.exec(line);
-    li.textContent = m ? line.slice(m[0].length) : line;
-    ol.appendChild(li);
-  }
-  el.replaceChildren(ol);
+  renderAlphaList(el, sectionLines.length);
 }
 
 // ─── Settings tab ─────────────────────────────────────────────────────────────
@@ -324,6 +235,7 @@ class DiffListSettingTab extends PluginSettingTab {
       (s as unknown as Record<string, unknown>)[key] = value;
     }
     await this.plugin.saveSettings();
+    this.plugin.refreshViews();
   }
 
   override getSettingDefinitions(): SettingDefinitionItem[] {
@@ -364,6 +276,33 @@ export default class DiffListPlugin extends Plugin {
     this.registerMarkdownPostProcessor((el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
       if (isFileExcluded(this.app, ctx.sourcePath, this.settings)) return;
       processAlphaLists(el, ctx);
+    });
+
+    // The metadata cache updates after the edit, so the opt-out key needs its own refresh.
+    const optOut = new Map<string, boolean>();
+    this.registerEvent(this.app.metadataCache.on('changed', (file, _data, cache) => {
+      const value: unknown = cache.frontmatter?.[this.settings.frontmatterKey];
+      const off = value === false || value === 'false';
+      if ((optOut.get(file.path) ?? false) === off) return;
+      optOut.set(file.path, off);
+      this.refreshViews(file.path);
+    }));
+  }
+
+  async onExternalSettingsChange(): Promise<void> {
+    await this.loadSettings();
+    this.refreshViews();
+  }
+
+  /** Rebuilds decorations and Reading view; limited to notes at `path` if given. */
+  refreshViews(path?: string): void {
+    this.app.workspace.iterateAllLeaves(leaf => {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) return;
+      if (path !== undefined && view.file?.path !== path) return;
+      const cm = (view.editor as unknown as { cm?: EditorView }).cm;
+      cm?.dispatch({ effects: refreshDecorations.of(null) });
+      view.previewMode.rerender(true);
     });
   }
 

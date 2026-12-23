@@ -1,7 +1,7 @@
 {
   "id": "diff-list",
   "name": "Diff List",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minAppVersion": "1.13.0",
   "description": "Keeps ordered lists as 1. 1. 1. in source for clean git diffs while rendering them as 1. 2. 3., plus a. a. a. lettered list support.",
   "author": "112345brian",

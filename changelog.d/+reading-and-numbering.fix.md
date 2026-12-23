@@ -1,0 +1,1 @@
+Reading view keeps links and formatting in lettered lists; numbering skips code and frontmatter, continues past sublists and blank lines, stays off in Source mode, and fewer legitimate edits are blocked.

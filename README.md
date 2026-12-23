@@ -1,7 +1,7 @@
 # Diff List
 
 An Obsidian plugin for diff-friendly ordered lists.
-Keeps ordered lists written as `1. 1. 1.` in source so inserting or deleting a list item produces a one-line git diff, while rendering them as `1. 2. 3.` in the editor and reading view.
+Keeps ordered lists written as `1. 1. 1.` in source so inserting or deleting a list item produces a one-line git diff, while rendering them as `1. 2. 3.` in Live Preview and reading view. Source mode shows the source.
 Also adds support for `a. a. a.` lettered lists.
 
 ## Philosophy
@@ -12,8 +12,8 @@ With `1. 1. 1.`, only the moved line changes.
 
 ## Features
 
-- **Numeric lists** — write every item as `1.`; the editor and reading view display sequential numbers.
-- **Alpha lists** — write every item as `a.`; the editor displays `a. b. c. …` and reading view renders an `<ol type="a">`.
+- **Numeric lists** — write every item as `1.`; Live Preview and reading view display sequential numbers.
+- **Alpha lists** — write every item as `a.`; Live Preview displays `a. b. c. …` and reading view renders an `<ol type="a">`.
 - **Per-note opt-out** — set the configured frontmatter key to `false` to disable Diff List for a specific note.
 - **Excluded folders** — skip entire folder subtrees.
 
@@ -43,7 +43,7 @@ a. Second item
 a. Third item
 ```
 
-Displays in the editor as `a. b. c.` and renders as an ordered list `(a) (b) (c)` in reading view.
+Displays in Live Preview as `a. b. c.` and renders as an ordered list `(a) (b) (c)` in reading view.
 
 ## Per-Note Opt-Out
 
@@ -85,7 +85,7 @@ disabled rules:
 
 ### Beyond SemBr
 
-Diff List is compatible with [Beyond SemBr](https://github.com/112345brian/obsidian-beyond-sembr) **v0.9.1 or later**.
+Diff List is compatible with [Beyond SemBr](https://github.com/112345brian/obsidian-beyond-sembr) versions newer than **0.10.0**.
 Earlier versions do not recognise `a. a. a.` lines as non-prose and will reformat them.
 
 ## Installation
@@ -96,4 +96,4 @@ Install via [BRAT](https://github.com/TfTHacker/obsidian42-brat) with:
 https://github.com/112345brian/obsidian-diff-list
 ```
 
-Or manually: copy `main.js` and `manifest.json` into `.obsidian/plugins/diff-list/`.
+Or manually: copy `main.js`, `manifest.json` and `styles.css` into `.obsidian/plugins/diff-list/`.
