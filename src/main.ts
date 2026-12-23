@@ -1,7 +1,7 @@
 import { App, MarkdownView, Notice, Plugin, PluginSettingTab, editorInfoField, editorLivePreviewField } from 'obsidian';
 import type { MarkdownPostProcessorContext, SettingDefinitionItem } from 'obsidian';
-import { EditorState, Prec, RangeSetBuilder, StateEffect, Transaction } from '@codemirror/state';
-import type { Extension, Line, TransactionSpec } from '@codemirror/state';
+import { Annotation, EditorState, Prec, RangeSetBuilder, StateEffect, Transaction } from '@codemirror/state';
+import type { ChangeSet, Extension, Line, TransactionSpec } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { DecorationSet, PluginValue, ViewUpdate } from '@codemirror/view';
 
@@ -70,13 +70,47 @@ function hasRenumbering(tr: Transaction): boolean {
   return annotations?.some(a => a.type === Transaction.userEvent && a.value === 'input.renumber') ?? false;
 }
 
+// The user's own changes, recorded before Obsidian appends its renumbering.
+const ownChanges = Annotation.define<ChangeSet>();
+
+const recordOwnChanges = Prec.lowest(EditorState.transactionFilter.of(
+  tr => tr.docChanged ? [tr, { annotations: ownChanges.of(tr.changes) }] : tr,
+));
+
+// What Enter inserts to continue a list; its number is Obsidian's, not the user's.
+const CONTINUATION_RE = /^\n[ \t>]*(?:\d+\. (?:\[.\] )?)?$/;
+
+/** Numbers written by the user's own change, by 0-based line. */
+function typedNumbers(tr: Transaction): Map<number, string> {
+  const typed = new Map<number, string>();
+  const changes = tr.annotation(ownChanges);
+  if (!changes) return typed;
+  const doc = changes.apply(tr.startState.doc);
+  changes.iterChanges((_fromA, _toA, fromB, toB, inserted) => {
+    const text = inserted.toString();
+    if (CONTINUATION_RE.test(text) && !tr.isUserEvent('input.paste')) return;
+    for (let n = doc.lineAt(fromB).number; n <= doc.lineAt(toB).number; n++) {
+      const line = doc.line(n);
+      const m = /^(\s*)(\d+)\. /.exec(line.text);
+      if (!m) continue;
+      const from = line.from + m[1].length;
+      const to = from + m[2].length;
+      // An indent typed just before the number does not count; a digit beside it does.
+      if ((fromB < to && toB > from) || (/\d/.test(text) && fromB <= to && toB >= from)) {
+        typed.set(n - 1, m[2]);
+      }
+    }
+  });
+  return typed;
+}
+
 function restoreLazyNumbers(tr: Transaction): Transaction | readonly TransactionSpec[] {
   if (['undo', 'redo', 'set', 'sync'].some(e => tr.isUserEvent(e))) return tr;
   let newLine = false;
   tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
     if (inserted.lines > 1) newLine = true;
   });
-  // A new line without renumbering is Enter continuing the list; pastes are left alone.
+  // A new line without renumbering may be Enter continuing the list.
   if (!hasRenumbering(tr) && (!newLine || tr.isUserEvent('input.paste'))) return tr;
 
   const back = tr.changes.invertedDesc;
@@ -84,6 +118,7 @@ function restoreLazyNumbers(tr: Transaction): Transaction | readonly Transaction
     tr.startState.doc.toString().split('\n'),
     tr.newDoc.toString().split('\n'),
     line => tr.startState.doc.lineAt(back.mapPos(tr.newDoc.line(line + 1).from, -1)).number - 1,
+    typedNumbers(tr),
   );
   if (fixes.length === 0) return tr;
   const changes = fixes.map(f => {
@@ -297,7 +332,7 @@ export default class DiffListPlugin extends Plugin {
     this.addSettingTab(new DiffListSettingTab(this.app, this));
 
     // Feature 1: cancel automatic renumbering of ordered lists
-    this.registerEditorExtension(makePreventListRenumbering(this));
+    this.registerEditorExtension([recordOwnChanges, makePreventListRenumbering(this)]);
 
     // Feature 1b: display "1. 1. 1." as "1. 2. 3." in Live Preview editor
     this.registerEditorExtension(makeListViewPlugin(numericListConfig, this));

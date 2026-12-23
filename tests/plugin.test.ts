@@ -182,3 +182,41 @@ describe('half-synced settings', () => {
     expect(saved).toBe(false);
   });
 });
+
+describe('numbers the user typed', () => {
+  async function replace(doc: string, from: number, to: number, insert: string, userEvent = 'input.type') {
+    const plugin = await load();
+    const state = EditorState.create({
+      doc,
+      extensions: [editorInfoField, editorLivePreviewField, smartLists, ...plugin.extensions],
+    });
+    return state.update({ changes: { from, to, insert }, userEvent }).state.doc.toString();
+  }
+  const lazy = '1. a\n1. b\n1. c';
+  it('restarts a lazy list at a new first number', async () => {
+    expect(await replace(lazy, 0, 1, '5')).toBe('5. a\n6. b\n7. c');
+    expect(await replace(lazy, 1, 1, '0')).toBe('10. a\n11. b\n12. c');
+  });
+  it('lets a lazy list be made ascending by hand', async () => {
+    expect(await replace(lazy, 5, 6, '2')).toBe('1. a\n2. b\n3. c');
+  });
+  it('keeps numbers in dropped or inserted blocks', async () => {
+    expect(await replace('1. a\n1. b', 9, 9, '\n4. d\n5. e', 'input.drop')).toBe('1. a\n2. b\n3. d\n4. e');
+  });
+  it('still keeps the list lazy when the typed number matches', async () => {
+    expect(await replace('1. a\n1. b\ntext', 10, 10, '1. ')).toBe('1. a\n1. b\n1. text');
+    expect(await replace(lazy, 9, 9, '\n1. x\n1. y', 'input.paste')).toBe('1. a\n1. b\n1. x\n1. y\n1. c');
+  });
+  it('still undoes renumbering when a whole item is indented', async () => {
+    expect(await replace(lazy, 5, 5, '\t')).toBe('1. a\n\t1. b\n1. c');
+  });
+});
+
+describe('tab-indented fences in list items', () => {
+  it.each([
+    ['top level', '- ```\n\t# x\n\t```\n\n1. a\n1. b\n'],
+    ['nested', '\t- ```\n\t\t# x\n\t\t```\n\n1. a\n1. b\n'],
+  ])('%s', async (_name, doc) => {
+    expect((await shown(doc)).slice(4, 6)).toEqual(['1. a', '2. b']);
+  });
+});

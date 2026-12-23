@@ -3,6 +3,13 @@
 // Captures an optional list marker before the fence ("1. ```bash").
 const FENCE_RE = /^\s*((?:[-*+]|\d+[.)]|[a-z]\.)\s+(?:\[.\]\s+)?)?(`{3,}|~{3,})(.*)$/;
 
+/** Width of leading text in columns, with tab stops every four. */
+function columns(text: string): number {
+  let width = 0;
+  for (const ch of text) width += ch === '\t' ? 4 - (width % 4) : 1;
+  return width;
+}
+
 /**
  * 0-based indexes of lines inside YAML frontmatter or a fenced code block. A
  * fence opened on a list line leaves that line out: it is still a list item.
@@ -23,7 +30,7 @@ export function verbatimLines(lines: readonly string[]): Set<number> {
   for (let i = start; i < lines.length; i++) {
     const text = lines[i] ?? '';
     const m = FENCE_RE.exec(text);
-    if (fence && text.trim() !== '' && text.length - text.trimStart().length < fence.column) {
+    if (fence && text.trim() !== '' && columns(/^\s*/.exec(text)![0]) < fence.column) {
       fence = null;
     }
     if (fence) {
@@ -32,7 +39,7 @@ export function verbatimLines(lines: readonly string[]): Set<number> {
     } else if (m && !(m[2].startsWith('`') && m[3].includes('`'))) {
       if (!m[1]) found.add(i);
       // After the bullet, not after a task box: that is where continuation lines sit.
-      fence = { marker: m[2], column: m[1] ? /^\s*\S+\s+/.exec(text)![0].length : 0 };
+      fence = { marker: m[2], column: m[1] ? columns(/^\s*\S+\s+/.exec(text)![0]) : 0 };
     }
   }
   return found;
@@ -122,12 +129,15 @@ const NUMBERED_RE = /^(\s*)(\d+)\. /;
 /**
  * Finds numbers to put back after an edit to a "1. 1. 1." list: every item of a
  * list whose items came from such a list should still carry its number.
- * `oldLineOf` maps a 0-based new line to the old line it came from.
+ * `oldLineOf` maps a 0-based new line to the old line it came from. `typed` holds
+ * the numbers the user's own change wrote, by new line: if one differs from the
+ * list's number, the user is renumbering, and that list is left alone.
  */
 export function lazyListFixes(
   oldLines: readonly string[],
   newLines: readonly string[],
   oldLineOf: (newLine: number) => number,
+  typed: ReadonlyMap<number, string> = new Map(),
 ): Array<{ line: number; from: number; to: number; insert: string }> {
   // Old item line -> the list's repeated number, or null for any other list.
   const before = new Map<number, string | null>();
@@ -144,6 +154,7 @@ export function lazyListFixes(
     );
     const [number] = sources;
     if (sources.size !== 1 || !number) continue;
+    if (list.some(i => (typed.get(i.line) ?? number) !== number)) continue;
     for (const { line, match } of list) {
       if (match[2] === number) continue;
       const from = match[1].length;
