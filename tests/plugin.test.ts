@@ -155,6 +155,10 @@ describe('fences opened on a list line', () => {
     expect(await shown(doc)).toEqual(
       ['1. ```bash', '   1. in', '   1. in', '   ```', '2. b', '', 'text', '', '1. c', '2. d', '']);
   });
+  it('handles a fence after a task box', async () => {
+    const doc = '- [ ] ```\n  1. in\n  1. in\n  ```\n1. a\n1. b\n';
+    expect(await shown(doc)).toEqual(['- [ ] ```', '  1. in', '  1. in', '  ```', '1. a', '2. b', '']);
+  });
   it('ends an unclosed one with its list item', async () => {
     expect((await shown('- ```\n  x\n\n1. a\n1. b\n')).slice(3, 5)).toEqual(['1. a', '2. b']);
   });

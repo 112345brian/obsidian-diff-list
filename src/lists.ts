@@ -31,7 +31,8 @@ export function verbatimLines(lines: readonly string[]): Set<number> {
       if (m && !m[1] && m[2].startsWith(fence.marker) && m[3].trim() === '') fence = null;
     } else if (m && !(m[2].startsWith('`') && m[3].includes('`'))) {
       if (!m[1]) found.add(i);
-      fence = { marker: m[2], column: m[1] ? text.indexOf(m[2]) : 0 };
+      // After the bullet, not after a task box: that is where continuation lines sit.
+      fence = { marker: m[2], column: m[1] ? /^\s*\S+\s+/.exec(text)![0].length : 0 };
     }
   }
   return found;
